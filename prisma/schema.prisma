@@ -1,0 +1,342 @@
+// eLoans data model.
+//
+// A fresh, snake_case schema - not the EF Core / ASP.NET Identity tables the C# API used. Every
+// field the EF entities carried is here; a few constraints the C# code enforced only in
+// application logic are now also enforced by the database (noted inline).
+
+generator client {
+  provider     = "prisma-client"
+  output       = "../src/generated/prisma"
+  moduleFormat = "esm"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+enum LoanApprovalStatus {
+  Initiated
+  Approved
+  Disbursed
+  PendingRepayment
+  Repaid
+}
+
+enum WalletTransactionType {
+  Funding
+  Disbursement
+  Repayment
+  Withdrawal
+}
+
+enum AuditOutcome {
+  Success
+  Denied
+  Failure
+}
+
+// ---- identity -------------------------------------------------------------------------------
+
+model User {
+  id                    String    @id @default(uuid()) @db.Uuid
+  userName              String    @map("user_name")
+  email                 String
+  /// Lower-cased email. Lookups and the uniqueness check go through this, so sign-in is
+  /// case-insensitive the way ASP.NET Identity's normalised email was.
+  normalizedEmail       String    @unique @map("normalized_email")
+  emailConfirmed        Boolean   @default(false) @map("email_confirmed")
+  passwordHash          String    @map("password_hash")
+  /// Rotated whenever credentials change. Email-confirmation and password-reset tokens embed
+  /// it, so changing the password invalidates every outstanding reset link.
+  securityStamp         String    @map("security_stamp")
+  phoneNumber           String?   @map("phone_number")
+  firstName             String    @map("first_name")
+  lastName              String    @map("last_name")
+  bvn                   String?
+  nin                   String?
+  /// SHA-256 of the refresh token. The token itself is only ever held by the client.
+  refreshTokenHash      String?   @map("refresh_token_hash")
+  refreshTokenExpiresAt DateTime? @map("refresh_token_expires_at") @db.Timestamptz(6)
+  /// null for administrators: they are never given a wallet, and false would leave the
+  /// provisioning job retrying them forever.
+  walletCreated         Boolean?  @default(false) @map("wallet_created")
+  stateOfResidence      String?   @map("state_of_residence")
+  employmentStatus      String?   @map("employment_status")
+  isBlacklisted         Boolean   @default(false) @map("is_blacklisted")
+  createdAt             DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  modifiedAt            DateTime  @default(now()) @updatedAt @map("modified_at") @db.Timestamptz(6)
+
+  roles              UserRole[]
+  loans              LoanRequest[]       @relation("Borrower")
+  wallet             Wallet?
+  walletAccounts     WalletAccount[]
+  banks              Bank[]
+  transactionPin     TransactionPin?
+  outgoingTransfers  WalletTransaction[] @relation("FromUser")
+  incomingTransfers  WalletTransaction[] @relation("ToUser")
+
+  @@index([emailConfirmed])
+  @@index([walletCreated])
+  @@map("users")
+}
+
+model Role {
+  id    Int        @id @default(autoincrement())
+  name  String     @unique
+  users UserRole[]
+
+  @@map("roles")
+}
+
+model UserRole {
+  userId String @map("user_id") @db.Uuid
+  roleId Int    @map("role_id")
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  role   Role   @relation(fields: [roleId], references: [id], onDelete: Cascade)
+
+  @@id([userId, roleId])
+  @@map("user_roles")
+}
+
+// ---- lending --------------------------------------------------------------------------------
+
+model LoanRequest {
+  id                         Int                @id @default(autoincrement())
+  amount                     Decimal            @db.Decimal(18, 2)
+  /// Principal plus the interest the borrower proposed.
+  amountToPayBack            Decimal            @map("amount_to_pay_back") @db.Decimal(18, 2)
+  /// Running total across part payments.
+  amountRepaid               Decimal            @default(0) @map("amount_repaid") @db.Decimal(18, 2)
+  paybackDate                DateTime           @map("payback_date") @db.Timestamptz(6)
+  loanPurpose                String?            @map("loan_purpose")
+  loanType                   String?            @map("loan_type")
+  /// The lender's email, for display. Join on approvedByUserId.
+  approvedBy                 String?            @map("approved_by")
+  approvedByUserId           String?            @map("approved_by_user_id") @db.Uuid
+  disbursedAt                DateTime?          @map("disbursed_at") @db.Timestamptz(6)
+  repaidAt                   DateTime?          @map("repaid_at") @db.Timestamptz(6)
+
+  // Due reminders: stamped, not counted, so the hourly job sends each one once.
+  sevenDayNoticeSentAt       DateTime?          @map("seven_day_notice_sent_at") @db.Timestamptz(6)
+  threeDayNoticeSentAt       DateTime?          @map("three_day_notice_sent_at") @db.Timestamptz(6)
+  twentyFourHourNoticeSentAt DateTime?          @map("twenty_four_hour_notice_sent_at") @db.Timestamptz(6)
+
+  // Overdue accrual.
+  overdueAccrualDays         Int                @default(0) @map("overdue_accrual_days")
+  overdueCharge              Decimal            @default(0) @map("overdue_charge") @db.Decimal(18, 2)
+  lastOverdueAccrualOn       DateTime?          @map("last_overdue_accrual_on") @db.Date
+  /// Frozen once accrual has run its window; from then on this is the figure that closes the loan.
+  finalAmountToPay           Decimal?           @map("final_amount_to_pay") @db.Decimal(18, 2)
+  finalAmountSetAt           DateTime?          @map("final_amount_set_at") @db.Timestamptz(6)
+  overdueNoticeSentAt        DateTime?          @map("overdue_notice_sent_at") @db.Timestamptz(6)
+  finalAmountNoticeSentAt    DateTime?          @map("final_amount_notice_sent_at") @db.Timestamptz(6)
+
+  status                     LoanApprovalStatus @default(Initiated)
+  userId                     String             @map("user_id") @db.Uuid
+  /// A borrower's history must outlive an accidental user delete, so this restricts.
+  user                       User               @relation("Borrower", fields: [userId], references: [id], onDelete: Restrict)
+
+  createdAt                  DateTime           @default(now()) @map("created_at") @db.Timestamptz(6)
+  modifiedAt                 DateTime           @default(now()) @map("modified_at") @db.Timestamptz(6)
+  initiatedBy                String?            @map("initiated_by")
+  lastModifiedBy             String?            @map("last_modified_by")
+
+  transactions               WalletTransaction[]
+
+  @@index([status])
+  @@index([approvedByUserId])
+  @@index([userId])
+  @@map("loan_requests")
+}
+
+model BlacklistEntry {
+  id                Int       @id @default(autoincrement())
+  /// No foreign key, on purpose: the record of why someone was barred outlives the account.
+  userId            String    @map("user_id") @db.Uuid
+  userEmail         String?   @map("user_email")
+  reason            String
+  loanRequestId     Int?      @map("loan_request_id")
+  amountOutstanding Decimal?  @map("amount_outstanding") @db.Decimal(18, 2)
+  daysOverdue       Int       @map("days_overdue")
+  /// null while the user is still barred.
+  liftedAt          DateTime? @map("lifted_at") @db.Timestamptz(6)
+  liftedBy          String?   @map("lifted_by")
+  liftedReason      String?   @map("lifted_reason")
+
+  createdAt         DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  modifiedAt        DateTime  @default(now()) @map("modified_at") @db.Timestamptz(6)
+  initiatedBy       String?   @map("initiated_by")
+  lastModifiedBy    String?   @map("last_modified_by")
+
+  @@index([userId])
+  @@index([liftedAt])
+  @@map("blacklist_entries")
+}
+
+// ---- wallets --------------------------------------------------------------------------------
+
+model WalletAccount {
+  id                Int       @id @default(autoincrement())
+  /// When the payment provider issued the virtual account.
+  providerCreatedAt DateTime? @map("provider_created_at") @db.Timestamptz(6)
+  accountHolderId   String?   @map("account_holder_id")
+  accountRef        String?   @map("account_ref")
+  bvn               String?
+  accountName       String?   @map("account_name")
+  currency          String?
+  bankName          String?   @map("bank_name")
+  bankAccountNumber String?   @map("bank_account_number")
+  bankAccountName   String?   @map("bank_account_name")
+  callbackUrl       String?   @map("callback_url")
+  userId            String    @map("user_id") @db.Uuid
+  user              User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  wallet            Wallet?
+
+  createdAt         DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  modifiedAt        DateTime  @default(now()) @map("modified_at") @db.Timestamptz(6)
+  initiatedBy       String?   @map("initiated_by")
+  lastModifiedBy    String?   @map("last_modified_by")
+
+  @@index([userId])
+  @@map("wallet_accounts")
+}
+
+model Wallet {
+  id               Int           @id @default(autoincrement())
+  /// The virtual account number money is paid into.
+  walletIdentifier String        @unique @map("wallet_identifier")
+  balance          Decimal       @default(0) @db.Decimal(18, 2)
+  /// Optimistic concurrency token, standing in for Postgres xmin. Every balance write is
+  /// conditional on the version it read, so two concurrent transfers cannot both apply.
+  version          Int           @default(0)
+  /// Unique: one wallet per user. The C# schema allowed duplicates if the registration
+  /// handler and the provisioning job raced.
+  userId           String        @unique @map("user_id") @db.Uuid
+  user             User          @relation(fields: [userId], references: [id], onDelete: Restrict)
+  walletAccountId  Int           @unique @map("wallet_account_id")
+  walletAccount    WalletAccount @relation(fields: [walletAccountId], references: [id], onDelete: Restrict)
+
+  createdAt        DateTime      @default(now()) @map("created_at") @db.Timestamptz(6)
+  modifiedAt       DateTime      @default(now()) @map("modified_at") @db.Timestamptz(6)
+  initiatedBy      String?       @map("initiated_by")
+  lastModifiedBy   String?       @map("last_modified_by")
+
+  @@map("wallets")
+}
+
+model WalletTransaction {
+  id             BigInt                @id @default(autoincrement())
+  transactAmount Decimal               @map("transact_amount") @db.Decimal(18, 2)
+  fromUserId     String                @map("from_user_id") @db.Uuid
+  toUserId       String                @map("to_user_id") @db.Uuid
+  fromUser       User                  @relation("FromUser", fields: [fromUserId], references: [id], onDelete: Restrict)
+  toUser         User                  @relation("ToUser", fields: [toUserId], references: [id], onDelete: Restrict)
+  type           WalletTransactionType
+  /// Unique: the idempotency checks on provider callbacks and reversals look this up, and the
+  /// constraint makes them hold under concurrency too.
+  reference      String?               @unique
+  narration      String?
+  loanRequestId  Int?                  @map("loan_request_id")
+  /// A loan's ledger entries are the evidence it was funded, so they outlive it.
+  loanRequest    LoanRequest?          @relation(fields: [loanRequestId], references: [id], onDelete: Restrict)
+
+  createdAt      DateTime              @default(now()) @map("created_at") @db.Timestamptz(6)
+  modifiedAt     DateTime              @default(now()) @map("modified_at") @db.Timestamptz(6)
+  initiatedBy    String?               @map("initiated_by")
+  lastModifiedBy String?               @map("last_modified_by")
+
+  @@index([fromUserId])
+  @@index([toUserId])
+  @@index([loanRequestId])
+  @@map("wallet_transactions")
+}
+
+/// A bank account a user has saved to withdraw to.
+model Bank {
+  id             Int      @id @default(autoincrement())
+  bankCode       String   @map("bank_code")
+  bankName       String?  @map("bank_name")
+  accountNumber  String   @map("account_number")
+  userId         String   @map("user_id") @db.Uuid
+  user           User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  modifiedAt     DateTime @default(now()) @map("modified_at") @db.Timestamptz(6)
+  initiatedBy    String?  @map("initiated_by")
+  lastModifiedBy String?  @map("last_modified_by")
+
+  @@index([userId])
+  @@map("banks")
+}
+
+// ---- security -------------------------------------------------------------------------------
+
+model TransactionPin {
+  id             Int       @id @default(autoincrement())
+  /// One PIN per user, enforced by the database.
+  userId         String    @unique @map("user_id") @db.Uuid
+  user           User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  /// scrypt hash with a per-record salt. The PIN itself is never stored or logged.
+  pinHash        String    @map("pin_hash")
+  failedAttempts Int       @default(0) @map("failed_attempts")
+  lockedOutUntil DateTime? @map("locked_out_until") @db.Timestamptz(6)
+  lastUsedAt     DateTime? @map("last_used_at") @db.Timestamptz(6)
+
+  createdAt      DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  modifiedAt     DateTime  @default(now()) @map("modified_at") @db.Timestamptz(6)
+  initiatedBy    String?   @map("initiated_by")
+  lastModifiedBy String?   @map("last_modified_by")
+
+  @@map("transaction_pins")
+}
+
+model EmailVerification {
+  id             Int       @id @default(autoincrement())
+  /// Unique: only the newest token per address is live, so there is one row per address.
+  email          String    @unique
+  /// SHA-256 of the newest token issued. The C# API stored the token itself.
+  tokenHash      String    @map("token_hash")
+  lastSentAt     DateTime? @map("last_sent_at") @db.Timestamptz(6)
+  sendCount      Int       @default(0) @map("send_count")
+  confirmedAt    DateTime? @map("confirmed_at") @db.Timestamptz(6)
+
+  createdAt      DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  modifiedAt     DateTime  @default(now()) @map("modified_at") @db.Timestamptz(6)
+  initiatedBy    String?   @map("initiated_by")
+  lastModifiedBy String?   @map("last_modified_by")
+
+  @@map("email_verifications")
+}
+
+/// Append-only. Actor fields are plain strings with no foreign key, so deleting an account
+/// cannot take the record of what it did with it. Nothing secret is written here.
+model AuditTrail {
+  id              BigInt       @id @default(autoincrement())
+  action          String
+  outcome         AuditOutcome
+  userId          String?      @map("user_id")
+  userEmail       String?      @map("user_email")
+  userRoles       String?      @map("user_roles")
+  ipAddress       String?      @map("ip_address")
+  userAgent       String?      @map("user_agent")
+  httpMethod      String?      @map("http_method")
+  path            String?
+  correlationId   String?      @map("correlation_id")
+  entityType      String?      @map("entity_type")
+  entityId        String?      @map("entity_id")
+  amount          Decimal?     @db.Decimal(18, 2)
+  reference       String?
+  statusMessage   String?      @map("status_message")
+  requestSnapshot String?      @map("request_snapshot")
+  durationMs      Int          @map("duration_ms")
+
+  createdAt       DateTime     @default(now()) @map("created_at") @db.Timestamptz(6)
+  modifiedAt      DateTime     @default(now()) @map("modified_at") @db.Timestamptz(6)
+  initiatedBy     String?      @map("initiated_by")
+  lastModifiedBy  String?      @map("last_modified_by")
+
+  @@index([userId])
+  @@index([action])
+  @@index([createdAt])
+  @@map("audit_trails")
+}

@@ -1,0 +1,29 @@
+[
+  {
+    "firstName": "Ada",
+    "lastName": "Okafor",
+    "email": "ada.admin@baboon.test",
+    "phoneNumber": "+2348030000001",
+    "password": "Password123",
+    "stateOfResidence": "Lagos",
+    "employmentStatus": "Full-time Employed"
+  },
+  {
+    "firstName": "Bayo",
+    "lastName": "Ogundipe",
+    "email": "bayo.admin@baboon.test",
+    "phoneNumber": "+2348030000002",
+    "password": "Password123",
+    "stateOfResidence": "Abuja (FCT)",
+    "employmentStatus": "Full-time Employed"
+  },
+  {
+    "firstName": "Chiamaka",
+    "lastName": "Nwodo",
+    "email": "chiamaka.admin@baboon.test",
+    "phoneNumber": "+2348030000003",
+    "password": "Password123",
+    "stateOfResidence": "Enugu",
+    "employmentStatus": "Full-time Employed"
+  }
+]

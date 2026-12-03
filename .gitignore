@@ -1,0 +1,11 @@
+node_modules/
+dist/
+dist-test/
+dist-check/
+src/generated/
+.env
+SentEmails/
+logs/
+*.log
+coverage/
+README.md

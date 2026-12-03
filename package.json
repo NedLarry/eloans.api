@@ -1,0 +1,60 @@
+{
+  "name": "eloan.api",
+  "version": "1.0.0",
+  "description": "eLoans peer-to-peer lending API - TypeScript/NestJS port of the Baboon-Stable C# API",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.12"
+  },
+  "scripts": {
+    "prebuild": "node scripts/clean.mjs dist",
+    "build": "tsc -p tsconfig.build.json && node scripts/copy-assets.mjs",
+    "start": "node dist/main.js",
+    "start:dev": "npm run build && node --env-file-if-exists=.env --watch-path=dist dist/main.js",
+    "dev": "node scripts/dev.mjs",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "pretest": "node scripts/clean.mjs dist-test && tsc -p tsconfig.test.json && node scripts/copy-assets.mjs dist-test/src",
+    "test": "node --test --test-reporter=spec \"dist-test/test/unit/**/*.test.js\"",
+    "test:e2e": "npm run pretest && node --env-file-if-exists=.env --test --test-concurrency=1 --test-reporter=spec \"dist-test/test/e2e/**/*.test.js\"",
+    "prisma:generate": "prisma generate",
+    "db:migrate": "prisma migrate deploy",
+    "db:migrate:dev": "prisma migrate dev",
+    "db:seed": "npm run build && node --env-file-if-exists=.env dist/seed/seed.cli.js",
+    "instantly:setup": "node scripts/instantly-setup.mjs",
+    "postinstall": "prisma generate"
+  },
+  "dependencies": {
+    "@nestjs/common": "12.5.0",
+    "@nestjs/core": "12.5.0",
+    "@nestjs/event-emitter": "12.0.3",
+    "@nestjs/jwt": "12.0.5",
+    "@nestjs/platform-express": "12.5.0",
+    "@nestjs/schedule": "12.0.4",
+    "@nestjs/swagger": "12.1.2",
+    "@prisma/adapter-pg": "7.10.1",
+    "@prisma/client": "7.10.1",
+    "class-transformer": "0.5.1",
+    "class-validator": "0.15.1",
+    "decimal.js": "10.6.0",
+    "libphonenumber-js": "1.13.16",
+    "nodemailer": "10.5.0",
+    "pg": "8.23.1",
+    "reflect-metadata": "0.2.2",
+    "rxjs": "7.8.2"
+  },
+  "devDependencies": {
+    "@nestjs/testing": "12.5.0",
+    "@types/express": "5.0.6",
+    "@types/node": "26.6.6",
+    "@types/nodemailer": "8.0.2",
+    "@types/pg": "8.23.1",
+    "dotenv": "18.0.10",
+    "prisma": "7.10.1",
+    "typescript": "6.0.3"
+  },
+  "allowScripts": {
+    "@prisma/engines@7.10.1": true,
+    "prisma@7.10.1": true
+  }
+}
